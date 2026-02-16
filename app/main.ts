@@ -55,6 +55,29 @@ function buildHeader({
   return response;
 }
 
+// Extract the QNAME wire-length starting at some offset.
+// This works for both uncompressed names (ends at 0x00) and compressed names (ends at a 2-byte pointer 0xC0xx).
+function getQNameWireLength(buf: Buffer, offset: number) {
+  let i = offset;
+
+  while (true) {
+    const len = buf[i];
+
+    // A zero-length label means "end of name".
+    if (len === 0x00) {
+      return i - offset + 1; // include the 0x00 byte
+    }
+
+    // If the top two bits are 11, this is a compression pointer, and it ends the name here (2 bytes total).
+    if ((len & 0xc0) === 0xc0) {
+      return i - offset + 2;
+    }
+
+    // Otherwise, this is a normal label length (00xxxxxx).
+    i += 1 + len;
+  }
+}
+
 udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
   try {
     console.log(`Received data from ${remoteAddr.address}:${remoteAddr.port}`);
@@ -78,14 +101,24 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
     // Mimic domain name only from the data buffer
     const question = Buffer.from(
       // Extract the QNAME from the incoming request (starting at offset 12, and excluding the last 4 bytes for QTYPE and QCLASS)
-      data.subarray(HEADER_SIZE, data.length - 4).toString("latin1") +
+      data
+        .subarray(
+          HEADER_SIZE,
+          HEADER_SIZE + getQNameWireLength(data, HEADER_SIZE),
+        )
+        .toString("latin1") +
         "\x00\x01" + // QTYPE = 1
         "\x00\x01", // QCLASS = 1
       "latin1",
     );
 
     const answer = Buffer.from(
-      data.subarray(HEADER_SIZE, data.length - 4).toString("latin1") +
+      data
+        .subarray(
+          HEADER_SIZE,
+          HEADER_SIZE + getQNameWireLength(data, HEADER_SIZE),
+        )
+        .toString("latin1") +
         "\x00\x01" + // QTYPE = 1
         "\x00\x01" + // QCLASS = 1
         "\x00\x00\x00\x3c" + // TTL = 60 seconds
