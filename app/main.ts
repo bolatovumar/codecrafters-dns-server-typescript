@@ -50,14 +50,20 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
       questionCount: 1,
     });
 
-    const questionSection = Buffer.from(
-      "\x0c" + "codecrafters" + "\x02" + "io" + "\x00",
-      "latin1", // ensures 1 char = 1 byte
+    const question = Buffer.from(
+      "\x0c" +
+        "codecrafters" +
+        "\x02" +
+        "io" +
+        "\x00" + // QNAME
+        "\x00\x01" + // QTYPE = 1
+        "\x00\x01", // QCLASS = 1
+      "latin1",
     );
 
     const response = Buffer.concat([
       new Uint8Array(header),
-      new Uint8Array(questionSection),
+      new Uint8Array(question),
     ]);
 
     udpSocket.send(
