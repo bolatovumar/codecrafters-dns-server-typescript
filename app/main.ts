@@ -51,6 +51,7 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
 
     const header = buildHeader({
       questionCount: 1,
+      answerCount: 1,
     });
 
     const question = Buffer.from(
