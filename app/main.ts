@@ -4,6 +4,7 @@ const udpSocket: dgram.Socket = dgram.createSocket("udp4");
 udpSocket.bind(2053, "127.0.0.1");
 
 type HeaderOptions = {
+  id: number;
   questionCount?: number;
   answerCount?: number;
 };
@@ -11,9 +12,10 @@ type HeaderOptions = {
 function buildHeader({
   questionCount = 0,
   answerCount = 0,
-}: HeaderOptions = {}): Buffer {
+  id,
+}: HeaderOptions): Buffer {
   const response = Buffer.alloc(12); // Allocate a buffer for the DNS response
-  response.writeUInt16BE(1234, 0); // Packet Identifier (ID)
+  response.writeUInt16BE(id, 0); // Packet Identifier (ID)
 
   let flags = 0;
   flags |= 1 << 15; // Set the QR bit to indicate a response
@@ -50,6 +52,7 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
     console.log(`Received data from ${remoteAddr.address}:${remoteAddr.port}`);
 
     const header = buildHeader({
+      id: data.readUInt16BE(0), // Read the ID from the incoming request
       questionCount: 1,
       answerCount: 1,
     });
