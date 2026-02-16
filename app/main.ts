@@ -78,14 +78,14 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
     // Mimic domain name only from the data buffer
     const question = Buffer.from(
       // Extract the QNAME from the incoming request (starting at offset 12, and excluding the last 4 bytes for QTYPE and QCLASS)
-      data.subarray(HEADER_SIZE, data.length - 4).toString() +
+      data.subarray(HEADER_SIZE, data.length - 4).toString("latin1") +
         "\x00\x01" + // QTYPE = 1
         "\x00\x01", // QCLASS = 1
       "latin1",
     );
 
     const answer = Buffer.from(
-      data.subarray(HEADER_SIZE, data.length - 4).toString() +
+      data.subarray(HEADER_SIZE, data.length - 4).toString("latin1") +
         "\x00\x01" + // QTYPE = 1
         "\x00\x01" + // QCLASS = 1
         "\x00\x00\x00\x3c" + // TTL = 60 seconds
