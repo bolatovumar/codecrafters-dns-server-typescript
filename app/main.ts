@@ -29,7 +29,9 @@ function buildHeader({
   flags |= (recursionDesired ? 1 : 0) << 8; // Set the RD bit
   flags |= 0 << 7; // Set the RA bit to 0 (recursion not available)
   flags |= 0 << 4; // Set the Z bits to 0 (reserved)
-  flags |= 0; // Set the RCODE to 0 (no error)
+  // The RCODE is determined by the OPCODE in this case, where an OPCODE of 0 corresponds
+  // to an RCODE of 0 (No error), and any other OPCODE corresponds to an RCODE of 4 (Not Implemented).
+  flags |= opcode === 0 ? 0 : 4; // Set the RCODE
 
   // Offset 2 is because the first 2 bytes are for the Packet Identifier (ID)
   response.writeUInt16BE(flags, 2); // Flags
