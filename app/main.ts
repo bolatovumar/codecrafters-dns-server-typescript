@@ -3,7 +3,11 @@ import * as dgram from "dgram";
 const udpSocket: dgram.Socket = dgram.createSocket("udp4");
 udpSocket.bind(2053, "127.0.0.1");
 
-function buildHeader() {
+type HeaderOptions = {
+  questionCount?: number;
+};
+
+function buildHeader({ questionCount = 0 }: HeaderOptions = {}): Buffer {
   const response = Buffer.alloc(12); // Allocate a buffer for the DNS response
   response.writeUInt16BE(1234, 0); // Packet Identifier (ID)
 
@@ -20,7 +24,6 @@ function buildHeader() {
   // Offset 2 is because the first 2 bytes are for the Packet Identifier (ID)
   response.writeUInt16BE(flags, 2); // Flags
 
-  const questionCount = 0; // Number of questions
   // Offset 4 is because the first 4 bytes are for the Packet Identifier (ID) and Flags
   response.writeUInt16BE(questionCount, 4); // Question Count
 
@@ -43,7 +46,19 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
   try {
     console.log(`Received data from ${remoteAddr.address}:${remoteAddr.port}`);
 
-    const response = buildHeader();
+    const header = buildHeader({
+      questionCount: 1,
+    });
+
+    const questionSection = Buffer.from(
+      "\x0c" + "codecrafters" + "\x02" + "io" + "\x00",
+      "latin1", // ensures 1 char = 1 byte
+    );
+
+    const response = Buffer.concat([
+      new Uint8Array(header),
+      new Uint8Array(questionSection),
+    ]);
 
     udpSocket.send(
       new Uint8Array(response),
