@@ -3,6 +3,8 @@ import * as dgram from "dgram";
 const udpSocket: dgram.Socket = dgram.createSocket("udp4");
 udpSocket.bind(2053, "127.0.0.1");
 
+const HEADER_SIZE = 12; // The DNS header is always 12 bytes long
+
 type HeaderOptions = {
   id: number;
   questionCount?: number;
@@ -18,7 +20,7 @@ function buildHeader({
   opcode,
   recursionDesired,
 }: HeaderOptions): Buffer {
-  const response = Buffer.alloc(12); // Allocate a buffer for the DNS response
+  const response = Buffer.alloc(HEADER_SIZE); // Allocate a buffer for the DNS response
   response.writeUInt16BE(id, 0); // Packet Identifier (ID)
 
   let flags = 0;
@@ -73,23 +75,17 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
       recursionDesired: (flags & 0x0100) !== 0, // Extract the RD bit from the incoming request
     });
 
+    // Mimic domain name only from the data buffer
     const question = Buffer.from(
-      "\x0c" + // QNAME length (12 bytes for "codecrafters")
-        "codecrafters" +
-        "\x02" + // QNAME length (2 bytes for "io")
-        "io" +
-        "\x00" + // QNAME
+      // Extract the QNAME from the incoming request (starting at offset 12, and excluding the last 4 bytes for QTYPE and QCLASS)
+      data.subarray(HEADER_SIZE, data.length - 4).toString() +
         "\x00\x01" + // QTYPE = 1
         "\x00\x01", // QCLASS = 1
       "latin1",
     );
 
     const answer = Buffer.from(
-      "\x0c" +
-        "codecrafters" +
-        "\x02" +
-        "io" +
-        "\x00" + // QNAME
+      data.subarray(HEADER_SIZE, data.length - 4).toString() +
         "\x00\x01" + // QTYPE = 1
         "\x00\x01" + // QCLASS = 1
         "\x00\x00\x00\x3c" + // TTL = 60 seconds
