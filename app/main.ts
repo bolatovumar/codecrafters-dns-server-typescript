@@ -7,22 +7,26 @@ type HeaderOptions = {
   id: number;
   questionCount?: number;
   answerCount?: number;
+  opcode: number;
+  recursionDesired: boolean;
 };
 
 function buildHeader({
   questionCount = 0,
   answerCount = 0,
   id,
+  opcode,
+  recursionDesired,
 }: HeaderOptions): Buffer {
   const response = Buffer.alloc(12); // Allocate a buffer for the DNS response
   response.writeUInt16BE(id, 0); // Packet Identifier (ID)
 
   let flags = 0;
   flags |= 1 << 15; // Set the QR bit to indicate a response
-  flags |= 0 << 11; // Set the OPCODE to 0 (standard query)
+  flags |= opcode << 11; // Set the OPCODE
   flags |= 0 << 10; // Set the AA bit to 0 (not authoritative)
   flags |= 0 << 9; // Set the TC bit to 0 (not truncated)
-  flags |= 0 << 8; // Set the RD bit to 0 (recursion not desired)
+  flags |= (recursionDesired ? 1 : 0) << 8; // Set the RD bit
   flags |= 0 << 7; // Set the RA bit to 0 (recursion not available)
   flags |= 0 << 4; // Set the Z bits to 0 (reserved)
   flags |= 0; // Set the RCODE to 0 (no error)
@@ -51,10 +55,20 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
   try {
     console.log(`Received data from ${remoteAddr.address}:${remoteAddr.port}`);
 
+    // Flags are located at offset 2 in the DNS header, and are 2 bytes long.
+    const flags = data.readUInt16BE(2);
+
     const header = buildHeader({
       id: data.readUInt16BE(0), // Read the ID from the incoming request
       questionCount: 1,
       answerCount: 1,
+      // Shift the flags to the right by 11 bits so that the OPCODE is in the least significant 4 bits,
+      // and then apply a bitwise AND with 0x0f (1111 = 16 = f) to extract just those 4 bits.
+      opcode: (flags >> 11) & 0x0f, // Extract the OPCODE from the incoming request,
+      // The RD bit is the 8th bit (counting from the left, starting at 0),
+      // so we can check if it's set by applying a bitwise AND with 0x0100 (which is 1 shifted left by 8 bits).
+      // If the result is not zero, it means the RD bit is set.
+      recursionDesired: (flags & 0x0100) !== 0, // Extract the RD bit from the incoming request
     });
 
     const question = Buffer.from(
