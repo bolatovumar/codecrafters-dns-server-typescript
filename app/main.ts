@@ -190,26 +190,6 @@ function buildUpstreamQuestion(msg: Buffer, qnameOffset: number): Uint8Array {
   return out;
 }
 
-function extractQuestionMetadata(
-  buf: Buffer,
-  initialOffset: number,
-  count: number,
-) {
-  const questions = [];
-  let offset = initialOffset;
-  for (let i = 0; i < count; i++) {
-    const qNameLen = getQNameWireLength(buf, offset);
-    const questionLen = qNameLen + 4; // QNAME length + QTYPE (2 bytes) + QCLASS (2 bytes)
-
-    questions.push({
-      length: questionLen,
-      offset,
-    });
-    offset += questionLen;
-  }
-  return questions;
-}
-
 async function responseQuery(
   resolverHost: string,
   resolverPort: number,
@@ -247,15 +227,24 @@ function skipQuestions(
   buf: Buffer,
   count: number,
   initialOffset = HEADER_SIZE,
-): number {
+): { offset: number; questionMetadata: { length: number; offset: number }[] } {
+  const metadata = [];
+
   let offset = initialOffset;
   for (let i = 0; i < count; i++) {
     const qNameLen = getQNameWireLength(buf, offset);
     const questionLen = qNameLen + 4; // QNAME length + QTYPE (2 bytes) + QCLASS (2 bytes)
+    metadata.push({
+      length: questionLen,
+      offset,
+    });
     offset += questionLen;
   }
   // Offset now points to the end of the Question section, which is where the Answer section starts.
-  return offset;
+  return {
+    offset,
+    questionMetadata: metadata,
+  };
 }
 
 function concatUint8Arrays(arrays: Uint8Array[]): Uint8Array {
@@ -306,12 +295,6 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
       qdCount: requestQdCount,
     } = parseHeader(data);
 
-    const requestQuestionMetadata = extractQuestionMetadata(
-      data,
-      HEADER_SIZE,
-      requestQdCount,
-    );
-
     const requestHeader = buildHeader({
       id: requestId,
       questionCount: 1,
@@ -326,7 +309,10 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
       isResponse: false,
     });
 
-    const allPromises = requestQuestionMetadata.map(({ offset }) =>
+    const allPromises = skipQuestions(
+      data,
+      requestQdCount,
+    ).questionMetadata.map(({ offset }) =>
       responseQuery(
         resolver.host,
         resolver.port,
@@ -366,7 +352,7 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
             Buffer.from(upstreamResponse),
           ).qdCount;
           const respBuf = Buffer.from(upstreamResponse);
-          const answerOffset = skipQuestions(respBuf, upstreamQdCount);
+          const answerOffset = skipQuestions(respBuf, upstreamQdCount).offset;
 
           return upstreamResponse.subarray(answerOffset);
         });
@@ -375,7 +361,10 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
           responseHeader,
           // echo back original questions from the client
           new Uint8Array(
-            data.subarray(HEADER_SIZE, skipQuestions(data, requestQdCount)),
+            data.subarray(
+              HEADER_SIZE,
+              skipQuestions(data, requestQdCount).offset,
+            ),
           ),
           ...answers,
         ]);
