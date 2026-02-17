@@ -373,9 +373,15 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
         });
 
         const answers = upstreamResponses.map((upstreamResponse, i) => {
-          // The answer section starts immediately after the header and question sections.
-          // The header is 12 bytes, and the question section is the length of the original question we sent (which is firstQuestion.length).
-          const answerOffset = HEADER_SIZE + questions[i].question.length;
+          const upstreamQdCount = Buffer.from(upstreamResponse).readUInt16BE(4);
+          const respBuf = Buffer.from(upstreamResponse);
+
+          let answerOffset = HEADER_SIZE;
+          for (let q = 0; q < upstreamQdCount; q++) {
+            answerOffset += getQNameWireLength(respBuf, answerOffset);
+            answerOffset += 4; // skip QTYPE and QCLASS
+          }
+
           return upstreamResponse.subarray(answerOffset);
         });
 
