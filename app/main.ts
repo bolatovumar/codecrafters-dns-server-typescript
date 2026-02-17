@@ -157,19 +157,107 @@ function answerFromQuestion(question: Uint8Array): Uint8Array {
   return out;
 }
 
+function decodeQNameLabels(
+  msg: Buffer,
+  start: number,
+): { labels: string[]; bytesConsumed: number } {
+  const labels: string[] = [];
+  let p = start;
+  let bytesConsumed = 0;
+  let jumped = false;
+  const seen = new Set<number>();
+
+  while (true) {
+    if (seen.has(p)) throw new Error("Compression pointer loop");
+    seen.add(p);
+
+    const b = msg[p];
+
+    if (b === 0x00) {
+      if (!jumped) bytesConsumed += 1;
+      break;
+    }
+
+    // pointer
+    if ((b & 0xc0) === 0xc0) {
+      const b2 = msg[p + 1];
+      const ptr = ((b & 0x3f) << 8) | b2;
+      if (!jumped) bytesConsumed += 2;
+      p = ptr;
+      jumped = true;
+      continue;
+    }
+
+    // normal label
+    const len = b;
+    const labelBytes = msg.subarray(p + 1, p + 1 + len);
+    labels.push(labelBytes.toString("ascii"));
+
+    p += 1 + len;
+    if (!jumped) bytesConsumed += 1 + len;
+  }
+
+  return { labels, bytesConsumed };
+}
+
+function encodeQNameUncompressed(labels: string[]): Uint8Array {
+  // DNS label bytes are ASCII on the wire.
+  const parts: Uint8Array[] = [];
+  let total = 1; // final 0x00
+
+  for (const s of labels) {
+    const b = Buffer.from(s, "ascii");
+    if (b.length > 63) throw new Error("Label too long");
+    total += 1 + b.length;
+    parts.push(Uint8Array.of(b.length), new Uint8Array(b));
+  }
+
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  out[off] = 0x00;
+  return out;
+}
+
+// Build a 1-question upstream Question (QNAME+QTYPE+QCLASS) from the original message.
+function buildUpstreamQuestion(msg: Buffer, qnameOffset: number): Uint8Array {
+  const { labels, bytesConsumed } = decodeQNameLabels(msg, qnameOffset);
+
+  const qtypeOffset = qnameOffset + bytesConsumed;
+  const qtype = msg.readUInt16BE(qtypeOffset);
+  const qclass = msg.readUInt16BE(qtypeOffset + 2);
+
+  const qname = encodeQNameUncompressed(labels);
+
+  const out = new Uint8Array(qname.length + 4);
+  out.set(qname, 0);
+  out[qname.length + 0] = (qtype >> 8) & 0xff;
+  out[qname.length + 1] = qtype & 0xff;
+  out[qname.length + 2] = (qclass >> 8) & 0xff;
+  out[qname.length + 3] = qclass & 0xff;
+
+  return out;
+}
+
 function extractAllQuestions(
   buf: Buffer,
   initialOffset: number,
   count: number,
 ) {
-  const qNames = [];
+  const questions = [];
   let offset = initialOffset;
   for (let i = 0; i < count; i++) {
-    const qName = extractQuestion(buf, offset);
-    qNames.push(qName);
-    offset += qName.length; // Move the offset past the current question (QNAME + QTYPE + QCLASS)
+    const question = extractQuestion(buf, offset);
+    questions.push({
+      question,
+      offset,
+    });
+    offset += question.length; // Move the offset past the current question (QNAME + QTYPE + QCLASS)
   }
-  return qNames;
+  return questions;
 }
 
 async function responseQuery(
@@ -250,7 +338,10 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
         responseQuery(
           resolver.host,
           resolver.port,
-          concatUint8Arrays([requestHeader, question]),
+          concatUint8Arrays([
+            requestHeader,
+            buildUpstreamQuestion(data, question.offset),
+          ]),
           id,
         ).then((upstreamResponse) => {
           console.log(
@@ -284,13 +375,13 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
         const answers = upstreamResponses.map((upstreamResponse, i) => {
           // The answer section starts immediately after the header and question sections.
           // The header is 12 bytes, and the question section is the length of the original question we sent (which is firstQuestion.length).
-          const answerOffset = HEADER_SIZE + questions[i].length;
+          const answerOffset = HEADER_SIZE + questions[i].question.length;
           return upstreamResponse.subarray(answerOffset);
         });
 
         const response = concatUint8Arrays([
           responseHeader,
-          ...questions,
+          ...questions.map((q) => q.question),
           ...answers,
         ]);
 
@@ -310,10 +401,12 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
         recursionDesired: (flags & 0x0100) !== 0, // Extract the RD bit from the incoming request
         isResponse: true, // We are building a response header
       });
-      const answers = questions.map(answerFromQuestion);
+      const answers = questions.map(({ question }) =>
+        answerFromQuestion(question),
+      );
       const response = concatUint8Arrays([
         responseHeader,
-        ...questions,
+        ...questions.map((q) => q.question),
         ...answers,
       ]);
 
