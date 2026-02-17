@@ -274,16 +274,16 @@ function parseHeader(buf: Buffer) {
   };
 }
 
+const resolver = getResolverFromArgs();
+if (!resolver) {
+  throw new Error(
+    "No upstream resolver specified. Use --resolver <host:port> to specify one.",
+  );
+}
+
 udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
   try {
     console.log(`Received data from ${remoteAddr.address}:${remoteAddr.port}`);
-
-    const resolver = getResolverFromArgs();
-    if (!resolver) {
-      throw new Error(
-        "No upstream resolver specified. Use --resolver <host:port> to specify one.",
-      );
-    }
 
     const {
       id: requestId,
