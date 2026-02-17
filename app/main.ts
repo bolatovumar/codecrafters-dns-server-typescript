@@ -5,6 +5,31 @@ udpSocket.bind(2053, "127.0.0.1");
 
 const HEADER_SIZE = 12; // The DNS header is always 12 bytes long
 
+function getResolverFromArgs():
+  | {
+      host: string;
+      port: number;
+    }
+  | undefined {
+  const argv = Bun.argv;
+  let resolver: string | undefined;
+
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--resolver") resolver = argv[i + 1];
+    if (a.startsWith("--resolver=")) resolver = a.slice("--resolver=".length);
+  }
+
+  if (!resolver) {
+    return;
+  }
+
+  return {
+    host: resolver.split(":")[0],
+    port: parseInt(resolver.split(":")[1]),
+  };
+}
+
 type HeaderOptions = {
   id: number;
   questionCount: number;
