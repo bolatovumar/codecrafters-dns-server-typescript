@@ -7,15 +7,13 @@ const HEADER_SIZE = 12; // The DNS header is always 12 bytes long
 
 type HeaderOptions = {
   id: number;
-  questionCount?: number;
-  answerCount?: number;
+  questionCount: number;
   opcode: number;
   recursionDesired: boolean;
 };
 
 function buildHeader({
-  questionCount = 0,
-  answerCount = 0,
+  questionCount,
   id,
   opcode,
   recursionDesired,
@@ -42,7 +40,7 @@ function buildHeader({
   response.writeUInt16BE(questionCount, 4); // Question Count
 
   // Offset 6 is because the first 6 bytes are for the Packet Identifier (ID), Flags, and Question Count
-  response.writeUInt16BE(answerCount, 6); // Answer Count
+  response.writeUInt16BE(questionCount, 6); // Answer Count
 
   const authorityCount = 0; // Number of authority records
   // Offset 8 is because the first 8 bytes are for the Packet Identifier (ID), Flags, Question Count, and Answer Count
@@ -78,17 +76,85 @@ function getQNameWireLength(buf: Buffer, offset: number) {
   }
 }
 
+function extractQuestion(buf: Buffer, offset: number): Uint8Array {
+  const qNameLen = getQNameWireLength(buf, offset);
+
+  const out = new Uint8Array(qNameLen + 4);
+
+  // Copy QNAME bytes (raw; may include 0xC0 pointers)
+  out.set(buf.subarray(offset, offset + qNameLen), 0);
+
+  // Append QTYPE=1, QCLASS=1
+  out[qNameLen + 0] = 0x00;
+  out[qNameLen + 1] = 0x01;
+  out[qNameLen + 2] = 0x00;
+  out[qNameLen + 3] = 0x01;
+
+  return out;
+}
+
+function answerFromQuestion(question: Uint8Array): Uint8Array {
+  // `question` is: QNAME + QTYPE(2) + QCLASS(2)
+  const qNameLen = question.length - 4; // strip QTYPE+QCLASS to get just QNAME
+
+  // RR = NAME + TYPE(2) + CLASS(2) + TTL(4) + RDLENGTH(2) + RDATA(4) = qNameLen + 14
+  const out = new Uint8Array(qNameLen + 14);
+
+  // NAME (QNAME bytes, may include 0xC0 pointers)
+  out.set(question.subarray(0, qNameLen), 0);
+
+  // TYPE + CLASS (reuse from the question tail)
+  out[qNameLen + 0] = question[qNameLen + 0];
+  out[qNameLen + 1] = question[qNameLen + 1];
+  out[qNameLen + 2] = question[qNameLen + 2];
+  out[qNameLen + 3] = question[qNameLen + 3];
+
+  // TTL = 60 seconds
+  out[qNameLen + 4] = 0x00;
+  out[qNameLen + 5] = 0x00;
+  out[qNameLen + 6] = 0x00;
+  out[qNameLen + 7] = 0x3c;
+
+  // RDLENGTH = 4
+  out[qNameLen + 8] = 0x00;
+  out[qNameLen + 9] = 0x04;
+
+  // RDATA = 8.8.8.8
+  out[qNameLen + 10] = 0x08;
+  out[qNameLen + 11] = 0x08;
+  out[qNameLen + 12] = 0x08;
+  out[qNameLen + 13] = 0x08;
+
+  return out;
+}
+
+function extractAllQuestions(
+  buf: Buffer,
+  initialOffset: number,
+  count: number,
+) {
+  const qNames = [];
+  let offset = initialOffset;
+  for (let i = 0; i < count; i++) {
+    const qName = extractQuestion(buf, offset);
+    qNames.push(qName);
+    offset += qName.length; // Move the offset past the current question (QNAME + QTYPE + QCLASS)
+  }
+  return qNames;
+}
+
 udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
   try {
     console.log(`Received data from ${remoteAddr.address}:${remoteAddr.port}`);
 
     // Flags are located at offset 2 in the DNS header, and are 2 bytes long.
     const flags = data.readUInt16BE(2);
+    // Question Count is located at offset 4 in the DNS header, and is 2 bytes long.
+    const qdCount = data.readUInt16BE(4);
 
     const header = buildHeader({
       id: data.readUInt16BE(0), // Read the ID from the incoming request
-      questionCount: 1,
-      answerCount: 1,
+      questionCount: qdCount,
       // Shift the flags to the right by 11 bits so that the OPCODE is in the least significant 4 bits,
       // and then apply a bitwise AND with 0x0f (1111 = 16 = f) to extract just those 4 bits.
       opcode: (flags >> 11) & 0x0f, // Extract the OPCODE from the incoming request,
@@ -98,39 +164,13 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
       recursionDesired: (flags & 0x0100) !== 0, // Extract the RD bit from the incoming request
     });
 
-    // Mimic domain name only from the data buffer
-    const question = Buffer.from(
-      // Extract the QNAME from the incoming request (starting at offset 12, and excluding the last 4 bytes for QTYPE and QCLASS)
-      data
-        .subarray(
-          HEADER_SIZE,
-          HEADER_SIZE + getQNameWireLength(data, HEADER_SIZE),
-        )
-        .toString("latin1") +
-        "\x00\x01" + // QTYPE = 1
-        "\x00\x01", // QCLASS = 1
-      "latin1",
-    );
-
-    const answer = Buffer.from(
-      data
-        .subarray(
-          HEADER_SIZE,
-          HEADER_SIZE + getQNameWireLength(data, HEADER_SIZE),
-        )
-        .toString("latin1") +
-        "\x00\x01" + // QTYPE = 1
-        "\x00\x01" + // QCLASS = 1
-        "\x00\x00\x00\x3c" + // TTL = 60 seconds
-        "\x00\x04" + // RDLENGTH = 4 bytes
-        "\x08\x08\x08\x08", // RDATA = 8.8.8.8 IP address
-      "latin1",
-    );
+    const questions = extractAllQuestions(data, HEADER_SIZE, qdCount);
+    const answers = questions.map(answerFromQuestion);
 
     const response = Buffer.concat([
       new Uint8Array(header),
-      new Uint8Array(question),
-      new Uint8Array(answer),
+      ...questions,
+      ...answers,
     ]);
 
     udpSocket.send(
