@@ -122,41 +122,6 @@ function extractQuestion(buf: Buffer, offset: number): Uint8Array {
   return out;
 }
 
-function answerFromQuestion(question: Uint8Array): Uint8Array {
-  // `question` is: QNAME + QTYPE(2) + QCLASS(2)
-  const qNameLen = question.length - 4; // strip QTYPE+QCLASS to get just QNAME
-
-  // RR = NAME + TYPE(2) + CLASS(2) + TTL(4) + RDLENGTH(2) + RDATA(4) = qNameLen + 14
-  const out = new Uint8Array(qNameLen + 14);
-
-  // NAME (QNAME bytes, may include 0xC0 pointers)
-  out.set(question.subarray(0, qNameLen), 0);
-
-  // TYPE + CLASS (reuse from the question tail)
-  out[qNameLen + 0] = question[qNameLen + 0];
-  out[qNameLen + 1] = question[qNameLen + 1];
-  out[qNameLen + 2] = question[qNameLen + 2];
-  out[qNameLen + 3] = question[qNameLen + 3];
-
-  // TTL = 60 seconds
-  out[qNameLen + 4] = 0x00;
-  out[qNameLen + 5] = 0x00;
-  out[qNameLen + 6] = 0x00;
-  out[qNameLen + 7] = 0x3c;
-
-  // RDLENGTH = 4
-  out[qNameLen + 8] = 0x00;
-  out[qNameLen + 9] = 0x04;
-
-  // RDATA = 8.8.8.8
-  out[qNameLen + 10] = 0x08;
-  out[qNameLen + 11] = 0x08;
-  out[qNameLen + 12] = 0x08;
-  out[qNameLen + 13] = 0x08;
-
-  return out;
-}
-
 function decodeQNameLabels(
   msg: Buffer,
   start: number,
