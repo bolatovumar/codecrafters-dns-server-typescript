@@ -329,10 +329,23 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
 
     Promise.all(allPromises)
       .then((upstreamResponses) => {
-        const answerCount = upstreamResponses.reduce((sum, resp) => {
-          return sum + parseHeader(Buffer.from(resp)).anCount;
-        }, 0);
+        const { answerCount, answers } = upstreamResponses.reduce(
+          (sum, resp) => {
+            const buf = Buffer.from(resp);
+            const { anCount: upstreamAnCount, qdCount: upstreamQdCount } =
+              parseHeader(buf);
+            const answerOffset = skipQuestions(buf, upstreamQdCount).offset;
 
+            sum.answerCount += upstreamAnCount;
+            sum.answers.push(resp.subarray(answerOffset));
+
+            return sum;
+          },
+          {
+            answerCount: 0,
+            answers: [] as Uint8Array[],
+          },
+        );
         const responseHeader = buildHeader({
           id: requestId,
           questionCount: requestQdCount,
@@ -345,16 +358,6 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
           // If the result is not zero, it means the RD bit is set.
           recursionDesired: (requestFlags & 0x0100) !== 0, // Extract the RD bit from the incoming request
           isResponse: true, // We are building a response header
-        });
-
-        const answers = upstreamResponses.map((upstreamResponse) => {
-          const upstreamQdCount = parseHeader(
-            Buffer.from(upstreamResponse),
-          ).qdCount;
-          const respBuf = Buffer.from(upstreamResponse);
-          const answerOffset = skipQuestions(respBuf, upstreamQdCount).offset;
-
-          return upstreamResponse.subarray(answerOffset);
         });
 
         const response = concatUint8Arrays([
