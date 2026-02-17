@@ -243,6 +243,21 @@ async function responseQuery(
   });
 }
 
+function skipQuestions(
+  buf: Buffer,
+  count: number,
+  initialOffset = HEADER_SIZE,
+): number {
+  let offset = initialOffset;
+  for (let i = 0; i < count; i++) {
+    const qNameLen = getQNameWireLength(buf, offset);
+    const questionLen = qNameLen + 4; // QNAME length + QTYPE (2 bytes) + QCLASS (2 bytes)
+    offset += questionLen;
+  }
+  // Offset now points to the end of the Question section, which is where the Answer section starts.
+  return offset;
+}
+
 function concatUint8Arrays(arrays: Uint8Array[]): Uint8Array {
   const totalLength = arrays.reduce((sum, arr) => sum + arr.length, 0);
   const result = new Uint8Array(totalLength);
@@ -351,12 +366,7 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
             Buffer.from(upstreamResponse),
           ).qdCount;
           const respBuf = Buffer.from(upstreamResponse);
-
-          let answerOffset = HEADER_SIZE;
-          for (let q = 0; q < upstreamQdCount; q++) {
-            answerOffset += getQNameWireLength(respBuf, answerOffset);
-            answerOffset += 4; // skip QTYPE and QCLASS
-          }
+          const answerOffset = skipQuestions(respBuf, upstreamQdCount);
 
           return upstreamResponse.subarray(answerOffset);
         });
