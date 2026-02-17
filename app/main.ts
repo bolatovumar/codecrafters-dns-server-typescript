@@ -227,35 +227,74 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
     // Read the ID from the incoming request
     const id = data.readUInt16BE(0);
 
-    const requestHeader = buildHeader({
-      id,
-      questionCount: qdCount,
-      answerCount: 0, // Responses to the client will be built after we query the upstream resolver, so we start with 0 answers here.
-      // Shift the flags to the right by 11 bits so that the OPCODE is in the least significant 4 bits,
-      // and then apply a bitwise AND with 0x0f (1111 = 16 = f) to extract just those 4 bits.
-      opcode: (flags >> 11) & 0x0f, // Extract the OPCODE from the incoming request,
-      // The RD bit is the 8th bit (counting from the left, starting at 0),
-      // so we can check if it's set by applying a bitwise AND with 0x0100 (which is 1 shifted left by 8 bits).
-      // If the result is not zero, it means the RD bit is set.
-      recursionDesired: (flags & 0x0100) !== 0, // Extract the RD bit from the incoming request
-      isResponse: false,
-    });
     const questions = extractAllQuestions(data, HEADER_SIZE, qdCount);
 
     let responsePromise: Promise<Uint8Array>;
     const resolver = getResolverFromArgs();
     if (resolver) {
-      responsePromise = responseQuery(
-        resolver.host,
-        resolver.port,
-        concatUint8Arrays([requestHeader, ...questions]),
+      const requestHeader = buildHeader({
         id,
-      ).then((upstreamResponse) => {
-        console.log(
-          `Received response from upstream resolver ${resolver.host}:${resolver.port}: ${upstreamResponse}`,
-        );
+        questionCount: 1,
+        answerCount: 0, // Responses to the client will be built after we query the upstream resolver, so we start with 0 answers here.
+        // Shift the flags to the right by 11 bits so that the OPCODE is in the least significant 4 bits,
+        // and then apply a bitwise AND with 0x0f (1111 = 16 = f) to extract just those 4 bits.
+        opcode: (flags >> 11) & 0x0f, // Extract the OPCODE from the incoming request,
+        // The RD bit is the 8th bit (counting from the left, starting at 0),
+        // so we can check if it's set by applying a bitwise AND with 0x0100 (which is 1 shifted left by 8 bits).
+        // If the result is not zero, it means the RD bit is set.
+        recursionDesired: (flags & 0x0100) !== 0, // Extract the RD bit from the incoming request
+        isResponse: false,
+      });
 
-        return upstreamResponse;
+      const allPromises = questions.map((question) =>
+        responseQuery(
+          resolver.host,
+          resolver.port,
+          concatUint8Arrays([requestHeader, question]),
+          id,
+        ).then((upstreamResponse) => {
+          console.log(
+            `Received response from upstream resolver ${resolver.host}:${resolver.port}: ${upstreamResponse}`,
+          );
+
+          return upstreamResponse;
+        }),
+      );
+
+      responsePromise = Promise.all(allPromises).then((upstreamResponses) => {
+        const answerCount = upstreamResponses.reduce((sum, resp) => {
+          // The answer count is located at offset 6 in the DNS header, and is 2 bytes long.
+          return sum + Buffer.from(resp).readUInt16BE(6);
+        }, 0);
+
+        const responseHeader = buildHeader({
+          id,
+          questionCount: qdCount,
+          answerCount,
+          // Shift the flags to the right by 11 bits so that the OPCODE is in the least significant 4 bits,
+          // and then apply a bitwise AND with 0x0f (1111 = 16 = f) to extract just those 4 bits.
+          opcode: (flags >> 11) & 0x0f, // Extract the OPCODE from the incoming request,
+          // The RD bit is the 8th bit (counting from the left, starting at 0),
+          // so we can check if it's set by applying a bitwise AND with 0x0100 (which is 1 shifted left by 8 bits).
+          // If the result is not zero, it means the RD bit is set.
+          recursionDesired: (flags & 0x0100) !== 0, // Extract the RD bit from the incoming request
+          isResponse: true, // We are building a response header
+        });
+
+        const answers = upstreamResponses.map((upstreamResponse, i) => {
+          // The answer section starts immediately after the header and question sections.
+          // The header is 12 bytes, and the question section is the length of the original question we sent (which is firstQuestion.length).
+          const answerOffset = HEADER_SIZE + questions[i].length;
+          return upstreamResponse.subarray(answerOffset);
+        });
+
+        const response = concatUint8Arrays([
+          responseHeader,
+          ...questions,
+          ...answers,
+        ]);
+
+        return response;
       });
     } else {
       const responseHeader = buildHeader({
