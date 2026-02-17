@@ -394,29 +394,9 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
         return response;
       });
     } else {
-      const responseHeader = buildHeader({
-        id,
-        questionCount: qdCount,
-        answerCount: qdCount, // For simplicity, we will return the same number of answers as questions
-        // Shift the flags to the right by 11 bits so that the OPCODE is in the least significant 4 bits,
-        // and then apply a bitwise AND with 0x0f (1111 = 16 = f) to extract just those 4 bits.
-        opcode: (flags >> 11) & 0x0f, // Extract the OPCODE from the incoming request,
-        // The RD bit is the 8th bit (counting from the left, starting at 0),
-        // so we can check if it's set by applying a bitwise AND with 0x0100 (which is 1 shifted left by 8 bits).
-        // If the result is not zero, it means the RD bit is set.
-        recursionDesired: (flags & 0x0100) !== 0, // Extract the RD bit from the incoming request
-        isResponse: true, // We are building a response header
-      });
-      const answers = questions.map(({ question }) =>
-        answerFromQuestion(question),
+      throw new Error(
+        "No upstream resolver specified. Use --resolver <host:port> to specify one.",
       );
-      const response = concatUint8Arrays([
-        responseHeader,
-        ...questions.map((q) => q.question),
-        ...answers,
-      ]);
-
-      responsePromise = Promise.resolve(response);
     }
 
     responsePromise
