@@ -375,11 +375,7 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
           responseHeader,
           // echo back original questions from the client
           new Uint8Array(
-            data.subarray(
-              HEADER_SIZE,
-              HEADER_SIZE +
-                requestQuestionMetadata.reduce((sum, q) => sum + q.length, 0),
-            ),
+            data.subarray(HEADER_SIZE, skipQuestions(data, requestQdCount)),
           ),
           ...answers,
         ]);
