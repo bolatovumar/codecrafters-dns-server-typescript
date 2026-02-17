@@ -347,7 +347,7 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
           isResponse: true, // We are building a response header
         });
 
-        const answers = upstreamResponses.map((upstreamResponse, i) => {
+        const answers = upstreamResponses.map((upstreamResponse) => {
           const upstreamQdCount = parseHeader(
             Buffer.from(upstreamResponse),
           ).qdCount;
