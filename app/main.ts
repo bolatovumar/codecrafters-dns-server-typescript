@@ -308,6 +308,13 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
   try {
     console.log(`Received data from ${remoteAddr.address}:${remoteAddr.port}`);
 
+    const resolver = getResolverFromArgs();
+    if (!resolver) {
+      throw new Error(
+        "No upstream resolver specified. Use --resolver <host:port> to specify one.",
+      );
+    }
+
     // Flags are located at offset 2 in the DNS header, and are 2 bytes long.
     const flags = data.readUInt16BE(2);
     // Question Count is located at offset 4 in the DNS header, and is 2 bytes long.
@@ -317,42 +324,40 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
 
     const questions = extractAllQuestions(data, HEADER_SIZE, qdCount);
 
-    let responsePromise: Promise<Uint8Array>;
-    const resolver = getResolverFromArgs();
-    if (resolver) {
-      const requestHeader = buildHeader({
+    const requestHeader = buildHeader({
+      id,
+      questionCount: 1,
+      answerCount: 0, // Responses to the client will be built after we query the upstream resolver, so we start with 0 answers here.
+      // Shift the flags to the right by 11 bits so that the OPCODE is in the least significant 4 bits,
+      // and then apply a bitwise AND with 0x0f (1111 = 16 = f) to extract just those 4 bits.
+      opcode: (flags >> 11) & 0x0f, // Extract the OPCODE from the incoming request,
+      // The RD bit is the 8th bit (counting from the left, starting at 0),
+      // so we can check if it's set by applying a bitwise AND with 0x0100 (which is 1 shifted left by 8 bits).
+      // If the result is not zero, it means the RD bit is set.
+      recursionDesired: (flags & 0x0100) !== 0, // Extract the RD bit from the incoming request
+      isResponse: false,
+    });
+
+    const allPromises = questions.map((question) =>
+      responseQuery(
+        resolver.host,
+        resolver.port,
+        concatUint8Arrays([
+          requestHeader,
+          buildUpstreamQuestion(data, question.offset),
+        ]),
         id,
-        questionCount: 1,
-        answerCount: 0, // Responses to the client will be built after we query the upstream resolver, so we start with 0 answers here.
-        // Shift the flags to the right by 11 bits so that the OPCODE is in the least significant 4 bits,
-        // and then apply a bitwise AND with 0x0f (1111 = 16 = f) to extract just those 4 bits.
-        opcode: (flags >> 11) & 0x0f, // Extract the OPCODE from the incoming request,
-        // The RD bit is the 8th bit (counting from the left, starting at 0),
-        // so we can check if it's set by applying a bitwise AND with 0x0100 (which is 1 shifted left by 8 bits).
-        // If the result is not zero, it means the RD bit is set.
-        recursionDesired: (flags & 0x0100) !== 0, // Extract the RD bit from the incoming request
-        isResponse: false,
-      });
+      ).then((upstreamResponse) => {
+        console.log(
+          `Received response from upstream resolver ${resolver.host}:${resolver.port}: ${upstreamResponse}`,
+        );
 
-      const allPromises = questions.map((question) =>
-        responseQuery(
-          resolver.host,
-          resolver.port,
-          concatUint8Arrays([
-            requestHeader,
-            buildUpstreamQuestion(data, question.offset),
-          ]),
-          id,
-        ).then((upstreamResponse) => {
-          console.log(
-            `Received response from upstream resolver ${resolver.host}:${resolver.port}: ${upstreamResponse}`,
-          );
+        return upstreamResponse;
+      }),
+    );
 
-          return upstreamResponse;
-        }),
-      );
-
-      responsePromise = Promise.all(allPromises).then((upstreamResponses) => {
+    Promise.all(allPromises)
+      .then((upstreamResponses) => {
         const answerCount = upstreamResponses.reduce((sum, resp) => {
           // The answer count is located at offset 6 in the DNS header, and is 2 bytes long.
           return sum + Buffer.from(resp).readUInt16BE(6);
@@ -392,14 +397,7 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
         ]);
 
         return response;
-      });
-    } else {
-      throw new Error(
-        "No upstream resolver specified. Use --resolver <host:port> to specify one.",
-      );
-    }
-
-    responsePromise
+      })
       .then((response) => {
         udpSocket.send(response, remoteAddr.port, remoteAddr.address);
       })
