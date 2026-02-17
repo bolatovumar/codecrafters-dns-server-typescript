@@ -172,6 +172,17 @@ function extractAllQuestions(
   return qNames;
 }
 
+function concatUint8Arrays(arrays: Uint8Array[]): Uint8Array {
+  const totalLength = arrays.reduce((sum, arr) => sum + arr.length, 0);
+  const result = new Uint8Array(totalLength);
+  let offset = 0;
+  for (const arr of arrays) {
+    result.set(arr, offset);
+    offset += arr.length;
+  }
+  return result;
+}
+
 udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
   try {
     console.log(`Received data from ${remoteAddr.address}:${remoteAddr.port}`);
@@ -198,7 +209,7 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
     const questions = extractAllQuestions(data, HEADER_SIZE, qdCount);
     const answers = questions.map(answerFromQuestion);
 
-    const response = Buffer.concat([header, ...questions, ...answers]);
+    const response = concatUint8Arrays([header, ...questions, ...answers]);
 
     udpSocket.send(
       new Uint8Array(response),
