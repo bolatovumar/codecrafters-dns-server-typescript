@@ -281,7 +281,7 @@ async function responseQuery(
       clearTimeout(t);
       sock.close();
 
-      const respId = msg.readUInt16BE(0);
+      const respId = parseHeader(msg).id;
       if (respId !== expectedId) {
         reject(new Error("Upstream DNS ID mismatch"));
         return;
@@ -304,6 +304,26 @@ function concatUint8Arrays(arrays: Uint8Array[]): Uint8Array {
   return result;
 }
 
+function parseHeader(buf: Buffer) {
+  const id = buf.readUInt16BE(0);
+  // Flags are located at offset 2 in the DNS header, and are 2 bytes long.
+  const flags = buf.readUInt16BE(2);
+  // Question Count is located at offset 4 in the DNS header, and is 2 bytes long.
+  const qdCount = buf.readUInt16BE(4);
+  const anCount = buf.readUInt16BE(6);
+  const nsCount = buf.readUInt16BE(8);
+  const arCount = buf.readUInt16BE(10);
+
+  return {
+    id,
+    flags,
+    qdCount,
+    anCount,
+    nsCount,
+    arCount,
+  };
+}
+
 udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
   try {
     console.log(`Received data from ${remoteAddr.address}:${remoteAddr.port}`);
@@ -315,26 +335,25 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
       );
     }
 
-    // Flags are located at offset 2 in the DNS header, and are 2 bytes long.
-    const flags = data.readUInt16BE(2);
-    // Question Count is located at offset 4 in the DNS header, and is 2 bytes long.
-    const qdCount = data.readUInt16BE(4);
-    // Read the ID from the incoming request
-    const id = data.readUInt16BE(0);
+    const {
+      id: requestId,
+      flags: requestFlags,
+      qdCount: requestQdCount,
+    } = parseHeader(data);
 
-    const questions = extractAllQuestions(data, HEADER_SIZE, qdCount);
+    const questions = extractAllQuestions(data, HEADER_SIZE, requestQdCount);
 
     const requestHeader = buildHeader({
-      id,
+      id: requestId,
       questionCount: 1,
       answerCount: 0, // Responses to the client will be built after we query the upstream resolver, so we start with 0 answers here.
       // Shift the flags to the right by 11 bits so that the OPCODE is in the least significant 4 bits,
       // and then apply a bitwise AND with 0x0f (1111 = 16 = f) to extract just those 4 bits.
-      opcode: (flags >> 11) & 0x0f, // Extract the OPCODE from the incoming request,
+      opcode: (requestFlags >> 11) & 0x0f, // Extract the OPCODE from the incoming request,
       // The RD bit is the 8th bit (counting from the left, starting at 0),
       // so we can check if it's set by applying a bitwise AND with 0x0100 (which is 1 shifted left by 8 bits).
       // If the result is not zero, it means the RD bit is set.
-      recursionDesired: (flags & 0x0100) !== 0, // Extract the RD bit from the incoming request
+      recursionDesired: (requestFlags & 0x0100) !== 0, // Extract the RD bit from the incoming request
       isResponse: false,
     });
 
@@ -346,7 +365,7 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
           requestHeader,
           buildUpstreamQuestion(data, question.offset),
         ]),
-        id,
+        requestId,
       ).then((upstreamResponse) => {
         console.log(
           `Received response from upstream resolver ${resolver.host}:${resolver.port}: ${upstreamResponse}`,
@@ -359,26 +378,27 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
     Promise.all(allPromises)
       .then((upstreamResponses) => {
         const answerCount = upstreamResponses.reduce((sum, resp) => {
-          // The answer count is located at offset 6 in the DNS header, and is 2 bytes long.
-          return sum + Buffer.from(resp).readUInt16BE(6);
+          return sum + parseHeader(Buffer.from(resp)).anCount;
         }, 0);
 
         const responseHeader = buildHeader({
-          id,
-          questionCount: qdCount,
+          id: requestId,
+          questionCount: requestQdCount,
           answerCount,
           // Shift the flags to the right by 11 bits so that the OPCODE is in the least significant 4 bits,
           // and then apply a bitwise AND with 0x0f (1111 = 16 = f) to extract just those 4 bits.
-          opcode: (flags >> 11) & 0x0f, // Extract the OPCODE from the incoming request,
+          opcode: (requestFlags >> 11) & 0x0f, // Extract the OPCODE from the incoming request,
           // The RD bit is the 8th bit (counting from the left, starting at 0),
           // so we can check if it's set by applying a bitwise AND with 0x0100 (which is 1 shifted left by 8 bits).
           // If the result is not zero, it means the RD bit is set.
-          recursionDesired: (flags & 0x0100) !== 0, // Extract the RD bit from the incoming request
+          recursionDesired: (requestFlags & 0x0100) !== 0, // Extract the RD bit from the incoming request
           isResponse: true, // We are building a response header
         });
 
         const answers = upstreamResponses.map((upstreamResponse, i) => {
-          const upstreamQdCount = Buffer.from(upstreamResponse).readUInt16BE(4);
+          const upstreamQdCount = parseHeader(
+            Buffer.from(upstreamResponse),
+          ).qdCount;
           const respBuf = Buffer.from(upstreamResponse);
 
           let answerOffset = HEADER_SIZE;
