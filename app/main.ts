@@ -17,7 +17,7 @@ function buildHeader({
   id,
   opcode,
   recursionDesired,
-}: HeaderOptions): Buffer {
+}: HeaderOptions): Uint8Array {
   const response = Buffer.alloc(HEADER_SIZE); // Allocate a buffer for the DNS response
   response.writeUInt16BE(id, 0); // Packet Identifier (ID)
 
@@ -50,7 +50,7 @@ function buildHeader({
   // Offset 10 is because the first 10 bytes are for the Packet Identifier (ID), Flags, Question Count, Answer Count, and Authority Record Count
   response.writeUInt16BE(additionalCount, 10); // Additional Record Count
 
-  return response;
+  return new Uint8Array(response);
 }
 
 // Extract the QNAME wire-length starting at some offset.
@@ -167,11 +167,7 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
     const questions = extractAllQuestions(data, HEADER_SIZE, qdCount);
     const answers = questions.map(answerFromQuestion);
 
-    const response = Buffer.concat([
-      new Uint8Array(header),
-      ...questions,
-      ...answers,
-    ]);
+    const response = Buffer.concat([header, ...questions, ...answers]);
 
     udpSocket.send(
       new Uint8Array(response),
