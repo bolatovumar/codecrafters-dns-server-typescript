@@ -172,6 +172,39 @@ function extractAllQuestions(
   return qNames;
 }
 
+async function responseQuery(
+  resolverHost: string,
+  resolverPort: number,
+  queryPacket: Uint8Array,
+  expectedId: number,
+  timeoutMs = 3000,
+): Promise<Uint8Array> {
+  console.log(
+    `Querying upstream resolver ${resolverHost}:${resolverPort} with packet: ${queryPacket}`,
+  );
+  return await new Promise((resolve, reject) => {
+    const sock = dgram.createSocket("udp4");
+    const t = setTimeout(() => {
+      sock.close();
+      reject(new Error("Upstream DNS timeout"));
+    }, timeoutMs);
+
+    sock.on("message", (msg) => {
+      clearTimeout(t);
+      sock.close();
+
+      const respId = msg.readUInt16BE(0);
+      if (respId !== expectedId) {
+        reject(new Error("Upstream DNS ID mismatch"));
+        return;
+      }
+      resolve(new Uint8Array(msg));
+    });
+
+    sock.send(queryPacket, resolverPort, resolverHost);
+  });
+}
+
 function concatUint8Arrays(arrays: Uint8Array[]): Uint8Array {
   const totalLength = arrays.reduce((sum, arr) => sum + arr.length, 0);
   const result = new Uint8Array(totalLength);
@@ -191,11 +224,13 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
     const flags = data.readUInt16BE(2);
     // Question Count is located at offset 4 in the DNS header, and is 2 bytes long.
     const qdCount = data.readUInt16BE(4);
+    // Read the ID from the incoming request
+    const id = data.readUInt16BE(0);
 
-    const header = buildHeader({
-      id: data.readUInt16BE(0), // Read the ID from the incoming request
+    const requestHeader = buildHeader({
+      id,
       questionCount: qdCount,
-      answerCount: qdCount, // For simplicity, we will return the same number of answers as questions
+      answerCount: 0, // Responses to the client will be built after we query the upstream resolver, so we start with 0 answers here.
       // Shift the flags to the right by 11 bits so that the OPCODE is in the least significant 4 bits,
       // and then apply a bitwise AND with 0x0f (1111 = 16 = f) to extract just those 4 bits.
       opcode: (flags >> 11) & 0x0f, // Extract the OPCODE from the incoming request,
@@ -203,19 +238,56 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
       // so we can check if it's set by applying a bitwise AND with 0x0100 (which is 1 shifted left by 8 bits).
       // If the result is not zero, it means the RD bit is set.
       recursionDesired: (flags & 0x0100) !== 0, // Extract the RD bit from the incoming request
-      isResponse: true, // We are building a response header
+      isResponse: false,
     });
-
     const questions = extractAllQuestions(data, HEADER_SIZE, qdCount);
-    const answers = questions.map(answerFromQuestion);
 
-    const response = concatUint8Arrays([header, ...questions, ...answers]);
+    let responsePromise: Promise<Uint8Array>;
+    const resolver = getResolverFromArgs();
+    if (resolver) {
+      responsePromise = responseQuery(
+        resolver.host,
+        resolver.port,
+        concatUint8Arrays([requestHeader, ...questions]),
+        id,
+      ).then((upstreamResponse) => {
+        console.log(
+          `Received response from upstream resolver ${resolver.host}:${resolver.port}: ${upstreamResponse}`,
+        );
 
-    udpSocket.send(
-      new Uint8Array(response),
-      remoteAddr.port,
-      remoteAddr.address,
-    );
+        return upstreamResponse;
+      });
+    } else {
+      const responseHeader = buildHeader({
+        id,
+        questionCount: qdCount,
+        answerCount: qdCount, // For simplicity, we will return the same number of answers as questions
+        // Shift the flags to the right by 11 bits so that the OPCODE is in the least significant 4 bits,
+        // and then apply a bitwise AND with 0x0f (1111 = 16 = f) to extract just those 4 bits.
+        opcode: (flags >> 11) & 0x0f, // Extract the OPCODE from the incoming request,
+        // The RD bit is the 8th bit (counting from the left, starting at 0),
+        // so we can check if it's set by applying a bitwise AND with 0x0100 (which is 1 shifted left by 8 bits).
+        // If the result is not zero, it means the RD bit is set.
+        recursionDesired: (flags & 0x0100) !== 0, // Extract the RD bit from the incoming request
+        isResponse: true, // We are building a response header
+      });
+      const answers = questions.map(answerFromQuestion);
+      const response = concatUint8Arrays([
+        responseHeader,
+        ...questions,
+        ...answers,
+      ]);
+
+      responsePromise = Promise.resolve(response);
+    }
+
+    responsePromise
+      .then((response) => {
+        udpSocket.send(response, remoteAddr.port, remoteAddr.address);
+      })
+      .catch((e) => {
+        console.log(`Error processing query: ${e}`);
+      });
   } catch (e) {
     console.log(`Error sending data: ${e}`);
   }
