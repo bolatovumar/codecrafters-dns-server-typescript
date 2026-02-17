@@ -33,21 +33,25 @@ function getResolverFromArgs():
 type HeaderOptions = {
   id: number;
   questionCount: number;
+  answerCount: number;
   opcode: number;
   recursionDesired: boolean;
+  isResponse: boolean;
 };
 
 function buildHeader({
   questionCount,
+  answerCount,
   id,
   opcode,
   recursionDesired,
+  isResponse,
 }: HeaderOptions): Uint8Array {
   const response = Buffer.alloc(HEADER_SIZE); // Allocate a buffer for the DNS response
   response.writeUInt16BE(id, 0); // Packet Identifier (ID)
 
   let flags = 0;
-  flags |= 1 << 15; // Set the QR bit to indicate a response
+  flags |= (isResponse ? 1 : 0) << 15; // Set the QR bit to 1 for response, 0 for query
   flags |= opcode << 11; // Set the OPCODE
   flags |= 0 << 10; // Set the AA bit to 0 (not authoritative)
   flags |= 0 << 9; // Set the TC bit to 0 (not truncated)
@@ -65,7 +69,7 @@ function buildHeader({
   response.writeUInt16BE(questionCount, 4); // Question Count
 
   // Offset 6 is because the first 6 bytes are for the Packet Identifier (ID), Flags, and Question Count
-  response.writeUInt16BE(questionCount, 6); // Answer Count
+  response.writeUInt16BE(answerCount, 6); // Answer Count
 
   const authorityCount = 0; // Number of authority records
   // Offset 8 is because the first 8 bytes are for the Packet Identifier (ID), Flags, Question Count, and Answer Count
@@ -180,6 +184,7 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
     const header = buildHeader({
       id: data.readUInt16BE(0), // Read the ID from the incoming request
       questionCount: qdCount,
+      answerCount: qdCount, // For simplicity, we will return the same number of answers as questions
       // Shift the flags to the right by 11 bits so that the OPCODE is in the least significant 4 bits,
       // and then apply a bitwise AND with 0x0f (1111 = 16 = f) to extract just those 4 bits.
       opcode: (flags >> 11) & 0x0f, // Extract the OPCODE from the incoming request,
@@ -187,6 +192,7 @@ udpSocket.on("message", (data: Buffer, remoteAddr: dgram.RemoteInfo) => {
       // so we can check if it's set by applying a bitwise AND with 0x0100 (which is 1 shifted left by 8 bits).
       // If the result is not zero, it means the RD bit is set.
       recursionDesired: (flags & 0x0100) !== 0, // Extract the RD bit from the incoming request
+      isResponse: true, // We are building a response header
     });
 
     const questions = extractAllQuestions(data, HEADER_SIZE, qdCount);
